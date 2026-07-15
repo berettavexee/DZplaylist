@@ -16,6 +16,8 @@ The Cure - Songs of a Lost World (2024) (55.10)
 it produces a Deezer playlist with the two biggest tracks from *Brat*, from
 *Songs of a Lost World*, and so on.
 
+**This script was vibe coded with a beer in my hand, so that I could turn *[Redacted]*’s annual top list into a playlist. Don’t expect too much.**
+
 ## Features
 
 - **Two input formats** are accepted transparently:
