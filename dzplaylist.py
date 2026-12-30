@@ -20,9 +20,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import deezer
+from requests.adapters import HTTPAdapter
 
-# matching.py is vendored from streamrip (streamrip/utils/matching.py) so album
-# resolution behaves consistently with the main tool's Last.fm→streaming matcher.
 import matching
 
 DEFAULT_STREAMRIP_CONFIG = Path.home() / ".config" / "streamrip" / "config.toml"
@@ -97,12 +96,12 @@ def _clean_album_title(album: str) -> str:
 
 
 def _album_title_variants(album: str) -> list[str]:
-    """Album-title spellings to score against, to survive streamrip's normalize().
+    """Album-title spellings to score against, to survive matching.normalize().
 
-    streamrip's normalize() drops parenthetical text, so a title whose only words
-    live in parentheses (e.g. "★ (Blackstar)") would normalize to nothing. We also
-    offer an "unwrapped" variant (parentheses removed, contents kept) and the
-    cleaned title so such entries still contribute a usable title score.
+    It drops parenthetical text, so a title whose only words live in parentheses
+    (e.g. "★ (Blackstar)") would normalize to nothing. We also offer an "unwrapped"
+    variant (parentheses removed, contents kept) and the cleaned title so such entries
+    still contribute a usable title score.
     """
     unwrapped = album.replace("(", " ").replace(")", " ")
     return _dedup([album, unwrapped, _clean_album_title(album)])
@@ -112,23 +111,41 @@ def _raw_similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, a.lower().strip(), b.lower().strip()).ratio()
 
 
-# Artist gate: the album-title-only fallback queries can surface an unrelated
-# artist's album that happens to share words with the title. We only trust a
-# weak-artist match when the title is a near-exact hit — the legitimate case
-# where the catalog credits a group differently than the list does (e.g.
-# "Les Filles de Illighadad").
-_MIN_ARTIST_SIM = 0.34
-_EXACT_TITLE_SIM = 0.85
+# Gate: the album-title-only fallback queries can surface an unrelated artist's album
+# with the same title, e.g. "Diamond Jubilee", by Cindy Lee but also by Bent Denim.
+_MIN_ARTIST_SIM = 0.55
+_MIN_TITLE_SIM = 0.6
+_EXACT_NAME_SIM = 0.85
 _GATED_SCORE = 0.45  # kept below MATCH_THRESHOLD so a gated hit reads as "no match"
+
+_JOINED_RE = re.compile(r"\s*[,&+]\s*|\s+(?:and|with|x)\s+", re.IGNORECASE)
+
+
+def _is_credited(entry: Entry, result_title: str, result_artist: str) -> bool:
+    """Whether the catalog credits the listed artist in another way than the list.
+
+    - to one of several artists: "Tom Misch & Yussef Dayes" -> "Tom Misch"
+    - in the title: "Silk Sonic" -> "Bruno Mars - An Evening With Silk Sonic"
+    - to the group of a self-titled album, when the list names its members:
+      "Alamnou Akrouni & Fatou Seidi Ghali - Les Filles De Illighadad"
+    """
+    artist, found = matching.normalize(entry.artist), matching.normalize(result_artist)
+    if not artist or not found:
+        return False
+    return (
+        found in {matching.normalize(a) for a in _JOINED_RE.split(entry.artist)}
+        or f" {artist} " in f" {matching.normalize(result_title)} "
+        or matching.string_similarity(entry.album, result_artist) >= _EXACT_NAME_SIM
+    )
 
 
 def score_candidate(entry: Entry, album: dict) -> float:
-    """Composite [0,1] score for an album search hit, via streamrip's matcher.
+    """Composite [0,1] score for an album search hit.
 
     Falls back to raw (un-normalized) string similarity when either title
     normalizes to nothing — the case of all-punctuation titles like "BEAK> - >>>>"
-    where streamrip's normalize() would otherwise zero out a correct match. A hard
-    artist gate rejects title-only coincidences with an unrelated artist.
+    where normalize() would otherwise zero out a correct match. A hard gate rejects
+    title-only coincidences with an unrelated artist, and artist-only ones.
     """
     result_title = album.get("title", "")
     result_artist = album.get("artist", {}).get("name", "")
@@ -153,7 +170,10 @@ def score_candidate(entry: Entry, album: dict) -> float:
         title_sim = max(title_sim, _raw_similarity(entry.album, result_title))
         artist_sim = max(artist_sim, _raw_similarity(entry.artist, result_artist))
 
-    if artist_sim < _MIN_ARTIST_SIM and title_sim < _EXACT_TITLE_SIM:
+    right_artist = artist_sim >= _MIN_ARTIST_SIM or _is_credited(
+        entry, result_title, result_artist
+    )
+    if not right_artist or title_sim < _MIN_TITLE_SIM:
         return min(score, _GATED_SCORE)
     return score
 
@@ -246,7 +266,25 @@ def resolve(dz: deezer.Deezer, entry: Entry, per_album: int) -> Resolved:
     return Resolved(entry, album=album, score=score, tracks=tracks)
 
 
-# ── credential loading ────────────────────────────────────────────────────────
+# ── connection and credentials ────────────────────────────────────────────────
+
+class _HttpsOnly(HTTPAdapter):
+    """Send over HTTPS the requests that were meant for plain HTTP.
+
+    deezer-py 1.3.7 calls Deezer's private API with an http:// URL, which would send
+    the ARL cookie, hence full access to the account, in clear over the network.
+    """
+
+    def send(self, request, *args, **kwargs):
+        request.url = re.sub(r"^http://", "https://", request.url, flags=re.I)
+        return super().send(request, *args, **kwargs)
+
+
+def connect() -> deezer.Deezer:
+    dz = deezer.Deezer()
+    dz.session.mount("http://", _HttpsOnly())
+    return dz
+
 
 def load_arl(config_path: Path) -> str:
     with config_path.open("rb") as fh:
@@ -313,12 +351,12 @@ def main() -> int:
         raise SystemExit("No usable entries in input file.")
     print(f"Parsed {len(entries)} entries from {args.input}\n")
 
-    arl = load_arl(args.config)
-    dz = deezer.Deezer()
-    if not dz.login_via_arl(arl):
-        raise SystemExit("Deezer login failed — the ARL may be expired.")
-    user = dz.current_user
-    print(f"Logged in as {user.get('name')} (id {user.get('id')})\n")
+    dz = connect()
+    if args.create:  # searching needs no account
+        if not dz.login_via_arl(load_arl(args.config)):
+            raise SystemExit("Deezer login failed — the ARL may be expired.")
+        user = dz.current_user
+        print(f"Logged in as {user.get('name')} (id {user.get('id')})\n")
 
     results = [resolve(dz, e, args.per_album) for e in entries]
     print()
