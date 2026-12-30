@@ -23,18 +23,25 @@ it produces a Deezer playlist with the two biggest tracks from *Brat*, from
 - **Two input formats** are accepted transparently:
   - numbered: `1. Radiohead - A Moon Shaped Pool`
   - annotated: `Radiohead - A Moon Shaped Pool (2016) (52.51)`
-- **Robust album matching** reusing streamrip's `score_similarity`, plus
-  fallbacks that handle real-world list quirks:
+- **Robust album matching** on artist and title, with fallbacks that handle
+  real-world list quirks:
   - punctuation mismatches (`Hardwired...` vs Deezer's `Hardwired…`)
   - author annotations the catalog doesn't carry
     (`Un Verano Sin Ti (A Summer Without You)`, `All Born Screaming / Todos Nacen Gritando`)
   - all-punctuation titles (`BEAK> - >>>>`, `★ (Blackstar)`)
-  - an **artist gate** that rejects title-only coincidences with an unrelated artist
+  - albums credited in another way (`Tom Misch & Yussef Dayes`, credited to
+    Tom Misch alone; `Silk Sonic`, credited to Bruno Mars)
+  - a **gate** that rejects the same title by an unrelated artist
 - **Dry run by default** — nothing is written to your account until you pass `--create`.
-- Match rates on the bundled lists: **100 / 100 / 99 / 98** albums for
-  2022 / 2023 / 2024 / 2025. The few misses are albums genuinely absent from
-  Deezer's catalog, reported as low-confidence skips rather than forced to a
-  wrong match.
+- Albums found in the bundled lists, in December 2026:
+
+  | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 |
+  |---|---|---|---|---|---|---|
+  | 98/100 | 95/99 | 96/100 | 100/100 | 100/100 | 98/100 | 98/99 |
+
+  The others are skipped rather than forced to a wrong match. Most are absent from
+  Deezer's catalog; a few have another name there, such as `K+D`, listed as
+  Kruder & Dorfmeister.
 
 ## Requirements
 
@@ -70,6 +77,10 @@ arl = "your_arl_cookie_here"
 > **Never commit your ARL.** It grants full access to your Deezer account.
 > `config.toml` and `*.arl` are git-ignored.
 
+The ARL is only read and sent with `--create`, and always over HTTPS. `deezer-py`
+1.3.7 would send it over plain HTTP, readable by anyone on the network: the script
+prevents this, but other tools based on that library may not.
+
 ## Usage
 
 ```bash
@@ -103,23 +114,26 @@ skipped with a warning.
 
 For each entry the script runs several Deezer album searches (structured,
 plain, punctuation-flattened, and cleaned-title variants), scores every
-candidate with streamrip's composite artist+title similarity, and keeps the
-best. A match below the confidence threshold is skipped rather than added, so a
-missing album never pollutes the playlist with the wrong record. The two tracks
-with the highest Deezer `rank` (a popularity signal) are then selected.
+candidate with a composite artist+title similarity, and keeps the best. A match
+below the confidence threshold is skipped rather than added, so a missing album
+never pollutes the playlist with the wrong record. The two tracks with the highest
+Deezer `rank` (a popularity signal) are then selected.
 
 ## Project layout
 
 | File | Purpose |
 |---|---|
 | `dzplaylist.py` | The CLI script. |
-| `matching.py` | Album-matching helpers, vendored from streamrip (see below). |
+| `matching.py` | String similarity helpers, adapted from Antra (see below). |
 | `requirements.txt` | Python dependencies. |
+| `LICENSE` | GNU General Public License v3. |
 | `top20XX.txt` | Example album lists. |
 
 ## Attribution & license
 
-`matching.py` is vendored from [streamrip](https://github.com/nathom/streamrip)
-(`streamrip/utils/matching.py`), which is licensed under the **GNU GPL v3**.
-Because this project incorporates that code, it is distributed under the
-**GPL v3** as well.
+DZplaylist is distributed under the **GNU GPL v3** (see [`LICENSE`](LICENSE)), like
+[`deezer-py`](https://pypi.org/project/deezer-py/), which it depends on.
+
+`matching.py` is adapted from [Antra](https://github.com/antraverse/Antra) v1.1.6
+(`antra/utils/matching.py`), which was published under the MIT License. Its notice is
+kept at the top of the file.
