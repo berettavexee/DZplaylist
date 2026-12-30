@@ -29,6 +29,9 @@ DEFAULT_STREAMRIP_CONFIG = Path.home() / ".config" / "streamrip" / "config.toml"
 # Below this composite artist+title score we treat a search hit as "no confident match".
 MATCH_THRESHOLD = 0.55
 
+# Deezer may have the same album several times: how many of them are compared.
+MAX_COPIES = 3
+
 
 # ── input parsing ─────────────────────────────────────────────────────────────
 
@@ -195,11 +198,27 @@ class Resolved:
 
 # ── Deezer resolution ─────────────────────────────────────────────────────────
 
+def edition_preference(entry: Entry, album: dict) -> tuple[bool, bool, bool]:
+    """Sorts equally good matches: the album rather than its single, the original
+    rather than the deluxe edition, the explicit rather than the censored version.
+    """
+    def words(title: str) -> list[str]:
+        return re.findall(r"\w+", title.lower())
+
+    asked = [words(v) for v in _album_title_variants(entry.album)]
+    return (
+        album.get("record_type") != "single",
+        words(album["title"]) in asked,
+        bool(album.get("explicit_lyrics")),
+    )
+
+
 def find_album(dz: deezer.Deezer, entry: Entry) -> tuple[dict | None, float]:
     """Search Deezer for the entry's album; return (best_album, score).
 
-    Tries a structured `artist:"" album:""` query first, then a plain query, and
-    keeps the highest-scoring candidate across both.
+    Tries a structured `artist:"" album:""` query first, then looser ones, and keeps
+    the highest-scoring candidate. Deezer may have the same album several times: the
+    preferred edition is kept, then the one that people listen to.
     """
     # Punctuation in titles ("Hardwired...To Self-Destruct" vs Deezer's
     # "Hardwired…To Self-Destruct") defeats exact search, so we also try queries
@@ -217,10 +236,10 @@ def find_album(dz: deezer.Deezer, entry: Entry) -> tuple[dict | None, float]:
         flat(entry.album),
         flat(clean),
     ])
-    best: dict | None = None
-    best_score = 0.0
+    best: list[dict] = []  # equally good
+    best_key: tuple = (0.0,)
     seen: set[int] = set()
-    for q in queries:
+    for n, q in enumerate(queries):
         try:
             resp = dz.api.search_album(q, limit=10)
         except Exception as e:  # noqa: BLE001 - surface as a miss, keep going
@@ -230,14 +249,27 @@ def find_album(dz: deezer.Deezer, entry: Entry) -> tuple[dict | None, float]:
             if album["id"] in seen:
                 continue
             seen.add(album["id"])
-            s = score_candidate(entry, album)
-            if s > best_score:
-                best, best_score = album, s
+            key = (score_candidate(entry, album), *edition_preference(entry, album))
+            if key > best_key:
+                best, best_key = [album], key
+            elif key == best_key:
+                best.append(album)
         # A near-perfect hit won't be improved by the looser fallback queries;
-        # stop early to save API round-trips.
-        if best_score >= 0.90:
+        # stop early to save API round-trips. The first query may only know a censored
+        # version, so another one is needed when the album is not explicit.
+        if best_key[0] >= 0.90 and best_key[1:3] == (True, True) and (best_key[3] or n):
             break
-    return best, best_score
+    if len(best) > 1:
+        best = [max(best[:MAX_COPIES], key=lambda a: popularity(dz, a["id"]))]
+    return (best[0] if best else None), best_key[0]
+
+
+def popularity(dz: deezer.Deezer, album_id: int) -> int:
+    """How much people listen to the best tracks of an album."""
+    try:
+        return sum(t.get("rank", 0) for t in top_tracks(dz, album_id, 5))
+    except Exception:  # noqa: BLE001 - another copy may do
+        return 0
 
 
 def top_tracks(dz: deezer.Deezer, album_id: int, count: int) -> list[dict]:

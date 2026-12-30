@@ -32,6 +32,9 @@ it produces a Deezer playlist with the two biggest tracks from *Brat*, from
   - albums credited in another way (`Tom Misch & Yussef Dayes`, credited to
     Tom Misch alone; `Silk Sonic`, credited to Bruno Mars)
   - a **gate** that rejects the same title by an unrelated artist
+- **The right edition**: the original album rather than its single or a deluxe
+  edition, never a censored version when there is another one, then the entry that
+  people listen to when Deezer has the same album several times.
 - **Dry run by default** — nothing is written to your account until you pass `--create`.
 - Albums found in the bundled lists, in December 2026:
 
