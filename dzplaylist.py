@@ -20,7 +20,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import deezer
-from requests.adapters import HTTPAdapter
+import requests
 
 import matching
 
@@ -268,21 +268,30 @@ def resolve(dz: deezer.Deezer, entry: Entry, per_album: int) -> Resolved:
 
 # ── connection and credentials ────────────────────────────────────────────────
 
-class _HttpsOnly(HTTPAdapter):
+def _https(url: str) -> str:
+    return re.sub(r"^http://", "https://", url, flags=re.IGNORECASE)
+
+
+class _HttpsSession(requests.Session):
     """Send over HTTPS the requests that were meant for plain HTTP.
 
     deezer-py 1.3.7 calls Deezer's private API with an http:// URL, which would send
     the ARL cookie, hence full access to the account, in clear over the network.
     """
 
-    def send(self, request, *args, **kwargs):
-        request.url = re.sub(r"^http://", "https://", request.url, flags=re.I)
-        return super().send(request, *args, **kwargs)
+    def request(self, method, url, *args, **kwargs):
+        # Before the cookies are chosen: the one of the session is only for HTTPS, and
+        # Deezer refuses to create a playlist without it ("Invalid CSRF token").
+        return super().request(method, _https(url), *args, **kwargs)
+
+    def send(self, request, **kwargs):
+        request.url = _https(request.url)  # redirects do not go through request()
+        return super().send(request, **kwargs)
 
 
 def connect() -> deezer.Deezer:
     dz = deezer.Deezer()
-    dz.session.mount("http://", _HttpsOnly())
+    dz.session = dz.api.session = dz.gw.session = _HttpsSession()
     return dz
 
 
